@@ -12,6 +12,10 @@ dependencies:
   - h5py
   - appdirs
   - pytest
+  - pytest-cov
+  - sphinx
+  - numpydoc
+  - furo
   - ffmpeg
   - matplotlib
   - cartopy
@@ -21,5 +25,5 @@ dependencies:
   - prettytable
   - fftw
   - ducc0
-  - libblas=*=*_newaccelerate # [arm64 and osx]
-  - libblas=*=*mkl # [x86_64]
+  - pip:
+    - .
