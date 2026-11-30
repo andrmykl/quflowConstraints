@@ -745,6 +745,7 @@ else:
 
 parser = argparse.ArgumentParser()
 parser.add_argument("-f", "--filename", help="HDF5 simfile", type=str, default={!r}) 
+parser.add_argument("--svg", help="SVG domain file", type=str)
 parser.add_argument("-a", "--animate", help="Only create animation.", action="store_true")
 parser.add_argument("-s", "--simulate", help="Only simulate.", action="store_true")
 parser.add_argument("-t", "--simtime", help="Total simulation time.", type=float)
@@ -755,6 +756,7 @@ args = parser.parse_args()
 filename = args.filename
 if filename is None:
     raise ValueError("filename must be specified (valid hdf5 file)")
+svg_filename = args.svg
 
 constraint_animation_args=[]
 solve_function = qf.solve_poisson
