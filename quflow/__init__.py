@@ -12,6 +12,7 @@ from . import integrators
 from . import geometry
 from .geometry import inner_L2, norm_L2, norm_Linf, norm_L1
 from . import dynamics
+from . import gpu
 from . import physics
 from .physics import inner_H1, inner_Hm1, energy_euler, enstrophy
 

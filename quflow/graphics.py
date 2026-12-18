@@ -1,4 +1,7 @@
 from .transforms import as_fun, mat2shr
+from . import gpu as _gpu
+import os
+import time as _time
 import numpy as np
 from typing import Optional
 import matplotlib.pyplot as plt
@@ -366,8 +369,7 @@ plot2 = plot
 
 
 def _get_ffmpeg_args(preset, extra_args, codec):
-    if extra_args is None:
-        extra_args = []
+    extra_args = [] if extra_args is None else list(extra_args)
 
     if preset == 'medium':
         if '-b:v' not in extra_args:
@@ -387,8 +389,64 @@ def _get_ffmpeg_args(preset, extra_args, codec):
             extra_args += ['-b:v', '3000K']
         if '-preset' not in extra_args and codec == 'h264':
             extra_args += ['-preset', 'veryslow']
-    
+
+    # Ensure browser/Colab/Electron H.264 compatibility by default
+    if codec in ('h264', 'libx264'):
+        if '-pix_fmt' not in extra_args:
+            extra_args += ['-pix_fmt', 'yuv420p']
+        if '-movflags' not in extra_args:
+            extra_args += ['-movflags', '+faststart']
+
     return extra_args
+
+
+def _colab_frame_iter(n_frames, mininterval=1.0):
+    """Yield frame indices with flushed single-line progress suitable for Colab."""
+    clear_output = None
+    try:
+        from IPython.display import clear_output
+    except ImportError:
+        pass
+    start_t = _time.monotonic()
+    last_print = 0.0
+
+    def _emit(done, force=False):
+        nonlocal last_print
+        now = _time.monotonic()
+        if not force and (now - last_print) < mininterval:
+            return
+        last_print = now
+        frac = min(done / n_frames, 1.0) if n_frames > 0 else 1.0
+        filled = int(30 * frac)
+        bar = '#' * filled + '-' * (30 - filled)
+        elapsed = now - start_t
+        rate = done / elapsed if elapsed > 0 and done > 0 else 0.0
+        if clear_output is not None:
+            clear_output(wait=True)
+        print(
+            f"[Animation] [{bar}] {100.0 * frac:5.1f}% | {done}/{n_frames} frames | {rate:.1f} frames/s",
+            flush=True,
+        )
+
+    _emit(0, force=True)
+    for k in range(n_frames):
+        yield k
+        _emit(k + 1, force=(k + 1 == n_frames))
+
+
+def _display_video(filename, embed=None):
+    """Return an IPython Video object, embedding automatically on Colab."""
+    if not in_notebook():
+        return None
+    from IPython.display import Video
+
+    if embed is None:
+        embed = _gpu.in_colab()
+    abs_path = os.path.abspath(filename)
+    if embed and os.path.isfile(abs_path):
+        size_mb = os.path.getsize(abs_path) / 1e6
+        print(f"Saved animation to: {abs_path} ({size_mb:.2f} MB)", flush=True)
+    return Video(abs_path if embed else filename, embed=embed)
 
 
 def get_time_tag(textstr, ax, scale_factor=None):
@@ -645,7 +703,7 @@ class Animation(object):
 
 def create_animation(filename, states,constraint_animation_args=None, N=None, fps=25, preset='medium', extra_args=None,
                       codec='h264', title='QUFLOW animation',
-                      progress_bar=True, progress_file=None, time=None, adaptive_scale=False, data2fun=as_fun, **kwargs):
+                      progress_bar=True, progress_file=None, time=None, adaptive_scale=False, data2fun=as_fun, embed=None, **kwargs):
     """
     Parameters
     ----------
@@ -660,6 +718,9 @@ def create_animation(filename, states,constraint_animation_args=None, N=None, fp
     progress_bar
     progress_file
     data2fun
+    embed: bool or None
+        Whether to base64-embed the video in notebook output. Defaults to True
+        on Google Colab and False otherwise.
     kwargs
         Sent to qf.plot(...)
 
@@ -676,8 +737,11 @@ def create_animation(filename, states,constraint_animation_args=None, N=None, fp
             raise ValueError("time and states must contain the same number of frames.")
 
         if progress_bar and progress_file is None:
-            from tqdm import trange
-            stepiter = trange(states.shape[0], unit=' frames')
+            if _gpu.in_colab():
+                stepiter = _colab_frame_iter(states.shape[0])
+            else:
+                from tqdm import trange
+                stepiter = trange(states.shape[0], unit=' frames')
         elif progress_bar:
             from tqdm import trange
             stepiter = trange(states.shape[0], unit=' frames',
@@ -701,10 +765,7 @@ def create_animation(filename, states,constraint_animation_args=None, N=None, fp
                     frame_time = None if time is None else time[k]
                     animation.update(states[k], time=frame_time)
 
-        if in_notebook():
-            from IPython.display import Video
-            return Video(filename, embed=False)
-        return None
+        return _display_video(filename, embed=embed)
         
     FFMpegWriter = anim.writers['ffmpeg']
     title = title.replace('QUFLOW', filename.replace('.mp4', ''))
@@ -741,8 +802,11 @@ def create_animation(filename, states,constraint_animation_args=None, N=None, fp
         with writer.saving(im.figure, filename, dpi=100):
 
             if progress_bar and progress_file is None:
-                from tqdm import trange
-                stepiter = trange(states.shape[0], unit=' frames')
+                if _gpu.in_colab():
+                    stepiter = _colab_frame_iter(states.shape[0])
+                else:
+                    from tqdm import trange
+                    stepiter = trange(states.shape[0], unit=' frames')
             elif progress_bar:
                 from tqdm import trange
                 stepiter = trange(states.shape[0], unit=' frames',
@@ -778,9 +842,7 @@ def create_animation(filename, states,constraint_animation_args=None, N=None, fp
         # Close figure (so it doesn't show up interactively)
         plt.close(fig=im.figure)
 
-    if in_notebook():
-        from IPython.display import Video
-        return Video(filename, embed=False)
+    return _display_video(filename, embed=embed)
 
 
 

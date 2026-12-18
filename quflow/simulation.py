@@ -34,6 +34,7 @@ from .laplacian import solve_poisson
 from .integrators import isomp
 from .utils import elm2ind, berezin_multipliers
 from .geometry import hbar
+from . import gpu as _gpu
 import warnings
 
 
@@ -61,6 +62,63 @@ def in_notebook():
     except AttributeError:
         return False
     return True
+
+
+class _ColabProgressBar:
+    """Flushed plain-text progress bar for Colab kernels (no ipywidgets or ``\\r``)."""
+
+    def __init__(self, total, unit='steps', label='', mininterval=0.8):
+        self.total = int(total)
+        self.unit = unit.strip()
+        self.label = label
+        self.mininterval = float(mininterval)
+        self.done = 0
+        self.start_t = time.monotonic()
+        self.last_print = 0.0
+        self.extra = ''
+        self._clear_output = None
+        try:
+            from IPython.display import clear_output
+            self._clear_output = clear_output
+        except ImportError:
+            pass
+        self._render(force=True)
+
+    @staticmethod
+    def _fmt_time(sec):
+        m, s = divmod(int(max(0, sec)), 60)
+        h, m = divmod(m, 60)
+        return f"{h:d}:{m:02d}:{s:02d}" if h else f"{m:02d}:{s:02d}"
+
+    def _render(self, force=False):
+        now = time.monotonic()
+        if not force and (now - self.last_print) < self.mininterval:
+            return
+        self.last_print = now
+        frac = min(self.done / self.total, 1.0) if self.total > 0 else 1.0
+        filled = int(30 * frac)
+        bar = '#' * filled + '-' * (30 - filled)
+        elapsed = now - self.start_t
+        rate = self.done / elapsed if elapsed > 0 and self.done > 0 else 0.0
+        eta = self._fmt_time((self.total - self.done) / rate) if rate > 0 else '--:--'
+        prefix = f"{self.label} " if self.label else ""
+        if self._clear_output is not None:
+            self._clear_output(wait=True)
+        print(
+            f"{prefix}[{bar}] {100.0 * frac:5.1f}% | {self.done}/{self.total} {self.unit} | "
+            f"{rate:.1f} {self.unit}/s | elapsed {self._fmt_time(elapsed)} | ETA {eta}{self.extra}",
+            flush=True,
+        )
+
+    def update(self, n=1):
+        self.done += int(n)
+        self._render(force=False)
+
+    def set_extra(self, text):
+        self.extra = text
+
+    def close(self):
+        self._render(force=True)
 
 
 # ----------------
@@ -730,16 +788,9 @@ import numpy as np
 import quflow as qf
 import argparse
 
-try:
-    import cupy as cp
-except ImportError:
-    cuda_available = False
-else:
-    cuda_available = True if cp.is_available() else False
-
-if cuda_available:
-    from quflow.experimental.cuda import DiagTriDiagOp
-    from quflow.experimental.isospectral_cuda import IsompCUDA
+dev_info = qf.gpu.device_info()
+if dev_info['active_device'] == 'gpu':
+    print(f"Running on GPU: {{dev_info.get('gpu_name', 'CUDA')}}")
 else:
     print("Running on CPU")
 
@@ -751,6 +802,7 @@ parser.add_argument("-s", "--simulate", help="Only simulate.", action="store_tru
 parser.add_argument("-t", "--simtime", help="Total simulation time.", type=float)
 parser.add_argument("--compsum", help="Use compensated summation.", action="store_true")
 parser.add_argument("--tol", help="Tolerance for solver iterations.", type=float)
+parser.add_argument("--device", help="Execution device: auto, gpu, or cpu.", type=str, default=None)
 args = parser.parse_args()
 
 filename = args.filename
@@ -780,23 +832,16 @@ if args.tol is not None:
 if args.compsum:
     solve_kwargs['compsum'] = True
 
-if cuda_available and mysim['hamiltonian'] is qf.solve_poisson and mysim['integrator'] is qf.isomp:
-    print("Running on GPU")
-    W0 = mysim['mat', 0] 
-    N = W0.shape[-1]
-    isomp = IsompCUDA(N, dtype=W0.dtype)
-    solve_poisson = DiagTriDiagOp(N, dtype=W0.dtype)
-
-    solve_kwargs['hamiltonian'] = solve_poisson
-    solve_kwargs['integrator'] = isomp
+if args.device is not None:
+    solve_kwargs['device'] = args.device
 
 # Run simulation
 if not args.animate:
-    qf.solve(mysim,hamiltonian=solve_function, **solve_kwargs)
+    qf.solve(mysim, hamiltonian=solve_function, **solve_kwargs)
 
 # Create animation
 if not args.simulate:
-    qf.create_animation(args.filename.replace(".hdf5", ".mp4"), mysim['mat'],constraint_animation_args=constraint_animation_args)
+    qf.create_animation(args.filename.replace(".hdf5", ".mp4"), mysim['mat'], constraint_animation_args=constraint_animation_args)
 
 
 """.format(os.path.basename(str(sim.filename)), sim['prerun'])
@@ -823,7 +868,8 @@ def solve(W,
           callback_kwargs=None,
           integrator_callback=None,
           progress_bar=None,
-          progress_file=None, 
+          progress_file=None,
+          device=None,
           **kwargs):
     """
     High-level solve function.
@@ -967,6 +1013,9 @@ def solve(W,
             elif name == 'progress_file':
                 if progress_file is None:
                     progress_file = value
+            elif name == 'device':
+                if device is None:
+                    device = value
             else:
                 # Add to kwargs
                 if name not in kwargs:
@@ -989,13 +1038,16 @@ def solve(W,
     if integrator is None:
         integrator = isomp
 
+    # Decide whether to use the CUDA/CuPy backend for isomp
+    run_on_gpu = _gpu.use_gpu(device) and (integrator is isomp)
+
     # Set default hamiltonian if needed
-    integrator_kwargs = kwargs
+    integrator_kwargs = dict(kwargs)
     integrator_kwargs['time'] = time
     if 'hamiltonian' not in integrator_kwargs:
         integrator_kwargs['hamiltonian'] = solve_poisson
-    if 'stats' in inspect.getfullargspec(integrator).args:
-        integrator_kwargs['stats'] = {'iterations':0.0}
+    if run_on_gpu or 'stats' in inspect.getfullargspec(integrator).args:
+        integrator_kwargs['stats'] = {'iterations': 0.0}
     if integrator_callback is not None:
         integrator_kwargs['callback'] = integrator_callback
 
@@ -1031,45 +1083,105 @@ def solve(W,
         steps_out = steps
 
     # Create progressbar
+    colab_pbar = None
+    step_hook = None
     if progress_bar:
-        try:
-            if progress_file is None:
-                if 'verbatim' in integrator_kwargs and integrator_kwargs['verbatim']:
-                    progress_bar = False
+        if progress_file is None:
+            if 'verbatim' in integrator_kwargs and integrator_kwargs['verbatim']:
+                progress_bar = False
+            elif _gpu.in_colab():
+                if run_on_gpu:
+                    info = _gpu.device_info()
+                    label = f"[GPU: {info.get('gpu_name', 'CUDA')}]"
                 else:
+                    label = "[CPU]"
+                colab_pbar = _ColabProgressBar(total=steps, unit='steps', label=label)
+                pbar = colab_pbar
+                if run_on_gpu:
+                    step_hook = lambda: colab_pbar.update(1)
+                elif integrator is isomp:
+                    user_icb = integrator_kwargs.get('callback')
+                    def _cpu_step_cb(W_cur, dW_cur, _user_cb=user_icb, _bar=colab_pbar):
+                        if _user_cb is not None:
+                            _user_cb(W_cur, dW_cur)
+                        _bar.update(1)
+                    integrator_kwargs['callback'] = _cpu_step_cb
+            else:
+                try:
                     if in_notebook():
                         from tqdm.notebook import tqdm
                     else:
                         from tqdm import tqdm
                     pbar = tqdm(total=steps, unit=' steps')
-            else:
+                except ModuleNotFoundError:
+                    progress_bar = False
+        else:
+            try:
                 from tqdm import tqdm
                 pbar = tqdm(total=steps, unit=' steps', file=progress_file, ascii=True, mininterval=10.0)
-        except ModuleNotFoundError:
-            progress_bar = False
+            except ModuleNotFoundError:
+                progress_bar = False
+
+    # Prepare GPU state & reusable workspace if running on GPU
+    input_was_gpu = _gpu.is_gpu_array(W)
+    W_gpu = None
+    gpu_ws = None
+    if run_on_gpu:
+        W_gpu = _gpu.to_gpu(W)
+        gpu_ws = _gpu._GPUIsompWorkspace(W_gpu.shape, W_gpu.dtype)
 
     # Main simulation loop
-    for k in range(0, steps, steps_out):
+    try:
+        for k in range(0, steps, steps_out):
 
-        if k+steps_out > steps:
-            no_steps = steps-k
-        else:
-            no_steps = steps_out
-        W = integrator(W, dt, steps=no_steps, **integrator_kwargs)
-        # delta_time = qtime2seconds(no_steps*stepsize, N=N)
-        delta_time = no_steps*dt
-        integrator_kwargs['time'] += delta_time
+            if k+steps_out > steps:
+                no_steps = steps-k
+            else:
+                no_steps = steps_out
+            if run_on_gpu:
+                W_gpu = _gpu.isomp_fixedpoint_gpu(
+                    W_gpu,
+                    dt,
+                    steps=no_steps,
+                    return_gpu=True,
+                    _workspace=gpu_ws,
+                    _step_hook=step_hook,
+                    **integrator_kwargs,
+                )
+            else:
+                W = integrator(W, dt, steps=no_steps, **integrator_kwargs)
+            # delta_time = qtime2seconds(no_steps*stepsize, N=N)
+            delta_time = no_steps*dt
+            integrator_kwargs['time'] += delta_time
+            if progress_bar:
+                if colab_pbar is not None:
+                    if 'stats' in integrator_kwargs and 'iterations' in integrator_kwargs['stats']:
+                        colab_pbar.set_extra(
+                            f" | avg_it={integrator_kwargs['stats']['iterations']:.2f}"
+                        )
+                    if step_hook is None and integrator is not isomp:
+                        colab_pbar.update(no_steps)
+                else:
+                    pbar.update(no_steps)
+            if callback is not None:
+                W_cb = _gpu.to_cpu(W_gpu) if run_on_gpu else W
+                for cfun in callback:
+                    if 'stats' in integrator_kwargs:
+                        callback_kwargs.update(integrator_kwargs['stats'])
+                    cfun(W_cb, delta_time=delta_time, delta_steps=no_steps, **callback_kwargs)
+    finally:
+        # Close progressbar
         if progress_bar:
-            pbar.update(no_steps)
-        if callback is not None:
-            for cfun in callback:
-                if 'stats' in integrator_kwargs:
-                    callback_kwargs.update(integrator_kwargs['stats'])
-                cfun(W, delta_time=delta_time, delta_steps=no_steps, **callback_kwargs)
+            pbar.close()
 
-    # Close progressbar
-    if progress_bar:
-        pbar.close()
+    if run_on_gpu:
+        if input_was_gpu:
+            return W_gpu
+        W_cpu = _gpu.to_cpu(W_gpu)
+        if isinstance(W, np.ndarray) and W.dtype == W_cpu.dtype and W.shape == W_cpu.shape:
+            np.copyto(W, W_cpu)
+            return W
+        return W_cpu
 
     return W
 

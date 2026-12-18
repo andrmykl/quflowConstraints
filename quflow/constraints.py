@@ -13,6 +13,7 @@ import scipy.sparse.linalg as spla
 
 import quflow as qf
 
+from . import gpu as _gpu
 from .svg_domain import import_svg_blobs, import_svg_domain
 
 
@@ -219,6 +220,159 @@ class _EigenvectorConstraintOperator(spla.LinearOperator):
             np.result_type(active_eigenvectors.dtype, np.complex128)
         )
         super().__init__(dtype=dtype, shape=(rank, N**2))
+        self._gpu_cache = None
+
+    def __getstate__(self):
+        state = self.__dict__.copy()
+        state["_gpu_cache"] = None
+        return state
+
+    def __setstate__(self, state):
+        self.__dict__.update(state)
+        self._gpu_cache = None
+
+    def _ensure_gpu(self):
+        """Lazily upload eigenvector basis arrays to the active CUDA device."""
+        import cupy as cp
+
+        dev_id = cp.cuda.runtime.getDevice()
+        if self._gpu_cache is not None and self._gpu_cache["device"] == dev_id:
+            return self._gpu_cache
+
+        E = cp.asarray(self.active_eigenvectors, dtype=self.dtype)
+        E_H = cp.ascontiguousarray(E.conj().T)
+        Q = cp.asarray(self.complement_eigenvectors, dtype=self.dtype)
+        A = cp.asarray(self.eigenbasis, dtype=self.dtype)
+        A_H = cp.ascontiguousarray(A.conj().T)
+        rows = cp.asarray(self._upper_rows)
+        cols = cp.asarray(self._upper_columns)
+        active_lower = cols < self.num_active_eigenvalues
+        self._gpu_cache = {
+            "device": dev_id,
+            "E": E,
+            "E_H": E_H,
+            "Q": Q,
+            "A": A,
+            "A_H": A_H,
+            "rows": rows,
+            "cols": cols,
+            "active_lower": active_lower,
+            "inactive_lower": ~active_lower,
+            "lower_coords": cp.zeros(
+                (self.matrix_size, self.num_active_eigenvalues),
+                dtype=self.dtype,
+            ),
+        }
+        return self._gpu_cache
+
+    def matvec_gpu(self, matrix):
+        """Apply the full complex-linear constraint operator on GPU.
+
+        Supports both 2D ``(N, N)`` and 3D ``(B, N, N)`` inputs.
+        """
+        import cupy as cp
+
+        g = self._ensure_gpu()
+        M = _gpu.to_gpu(matrix, dtype=self.dtype)
+        if M.ndim == 2:
+            active_rows = (g["E_H"] @ M) @ g["A"]
+            active_cols = g["A_H"] @ (M @ g["E"])
+            upper = active_rows[g["rows"], g["cols"]]
+            lower = active_cols[g["cols"], g["rows"]]
+            return cp.concatenate((upper, lower))
+        if M.ndim == 3:
+            active_rows = cp.matmul(cp.matmul(g["E_H"], M), g["A"])
+            active_cols = cp.matmul(g["A_H"], cp.matmul(M, g["E"]))
+            upper = active_rows[:, g["rows"], g["cols"]]
+            lower = active_cols[:, g["cols"], g["rows"]]
+            return cp.concatenate((upper, lower), axis=1)
+        raise ValueError(f"Expected 2D or 3D matrix, got shape {M.shape}.")
+
+    def rmatvec_gpu(self, multipliers):
+        """Apply the adjoint of the full complex-linear operator on GPU."""
+        import cupy as cp
+
+        g = self._ensure_gpu()
+        m = _gpu.to_gpu(multipliers, dtype=self.dtype).ravel()
+        N = self.matrix_size
+        K = self.num_active_eigenvalues
+        half_rank = self.half_rank
+        rows = g["rows"]
+        cols = g["cols"]
+        upper = m[:half_rank]
+        lower = m[half_rank:]
+
+        top = cp.zeros((K, N), dtype=self.dtype)
+        top[rows, cols] = upper
+        al = g["active_lower"]
+        top[cols[al], rows[al]] = lower[al]
+
+        result = g["E"] @ (top @ g["A_H"])
+        if K < N:
+            il = g["inactive_lower"]
+            bottom_left = cp.zeros((N - K, K), dtype=self.dtype)
+            bottom_left[cols[il] - K, rows[il]] = lower[il]
+            result += (g["Q"] @ bottom_left) @ g["E_H"]
+        return result
+
+    def matvec_skew_hermitian_gpu(self, matrix):
+        """Apply the constraint using one triangle of a skew-Hermitian GPU input."""
+        import cupy as cp
+
+        g = self._ensure_gpu()
+        M = _gpu.to_gpu(matrix, dtype=self.dtype)
+        active_cols = g["A_H"] @ (M @ g["E"])
+        lower = active_cols[g["cols"], g["rows"]]
+        upper = -lower.conj()
+        return cp.concatenate((upper, lower))
+
+    def rmatvec_skew_hermitian_gpu(self, multipliers):
+        """Apply the adjoint on the skew-Hermitian multiplier subspace on GPU."""
+        g = self._ensure_gpu()
+        m = _gpu.to_gpu(multipliers, dtype=self.dtype).ravel()
+        half_rank = self.half_rank
+        upper = m[:half_rank]
+        lower = m[half_rank:]
+
+        lower = 0.5 * (lower - upper.conj())
+        lower_coords = g["lower_coords"]
+        lower_coords.fill(0)
+        lower_coords[g["cols"], g["rows"]] = lower
+        transformed_lower = (g["A"] @ lower_coords) @ g["E_H"]
+        return transformed_lower - transformed_lower.conj().T
+
+    def rmatvec_basis_batch_gpu(self, start_col, end_col):
+        """Materialize ``V.rmatvec(e_col)`` for ``col in range(start_col, end_col)`` on GPU."""
+        import cupy as cp
+
+        g = self._ensure_gpu()
+        half_rank = self.half_rank
+        N = self.matrix_size
+        batch_len = end_col - start_col
+        out = cp.empty((batch_len, N, N), dtype=self.dtype)
+
+        upper_start = min(start_col, half_rank)
+        upper_end = min(end_col, half_rank)
+        if upper_end > upper_start:
+            r = g["rows"][upper_start:upper_end]
+            c = g["cols"][upper_start:upper_end]
+            left = g["E"][:, r].T
+            right = g["A"][:, c].conj().T
+            out[: upper_end - upper_start] = (
+                left[:, :, None] * right[:, None, :]
+            )
+
+        lower_start = max(start_col, half_rank) - half_rank
+        lower_end = max(end_col, half_rank) - half_rank
+        if lower_end > lower_start:
+            offset = upper_end - upper_start
+            r = g["rows"][lower_start:lower_end]
+            c = g["cols"][lower_start:lower_end]
+            left = g["A"][:, c].T
+            right = g["E"][:, r].conj().T
+            out[offset:] = left[:, :, None] * right[:, None, :]
+
+        return out
 
     def _as_matrix(self, vector):
         vector = np.asarray(vector, dtype=self.dtype)
@@ -446,12 +600,22 @@ def spectral_matrix(
                 "new_eigenvalues and functions must have equal lengths."
             )
 
+    use_gpu_eigh = _gpu.use_gpu() and any(F.shape[-1] >= 128 for F in functions)
+    if use_gpu_eigh:
+        import cupy as cp
+
     matrix = 0.0
     closest_eigenvalues = []
     for function_index, (F, level, new_eigenvalue) in enumerate(
         zip(functions, level_sets, new_eigenvalues)
     ):
-        eigenvalues, eigenvectors = np.linalg.eigh(-1j * F)
+        if use_gpu_eigh:
+            eigenvalues_gpu, eigenvectors_gpu = cp.linalg.eigh(
+                -1j * cp.asarray(F)
+            )
+            eigenvalues = cp.asnumpy(eigenvalues_gpu)
+        else:
+            eigenvalues, eigenvectors = np.linalg.eigh(-1j * F)
         closest_index = np.argmin(np.abs(eigenvalues - level))
         closest_eigenvalue = eigenvalues[closest_index]
         closest_eigenvalues.append(closest_eigenvalue.item())
@@ -493,11 +657,22 @@ def spectral_matrix(
             keep[:] = False
             keep[selected_index] = True
 
-        U = eigenvectors[:, keep]
         value = (
             closest_eigenvalue if new_eigenvalue is None else new_eigenvalue
         )
-        matrix = matrix + np.asarray(value)[..., None, None] * (U @ U.conj().T)
+        if use_gpu_eigh:
+            U_gpu = eigenvectors_gpu[:, cp.asarray(keep)]
+            matrix = matrix + cp.asarray(value)[..., None, None] * (
+                U_gpu @ U_gpu.conj().T
+            )
+        else:
+            U = eigenvectors[:, keep]
+            matrix = matrix + np.asarray(value)[..., None, None] * (
+                U @ U.conj().T
+            )
+
+    if use_gpu_eigh and _gpu.is_gpu_array(matrix):
+        matrix = _gpu.to_cpu(matrix)
 
     if return_closest_eigenvalues:
         return matrix, closest_eigenvalues
@@ -807,16 +982,36 @@ def project_domain(
             f"functions must have the same matrix shape as W, {W.shape[-2:]}."
         )
 
+    use_gpu_proj = _gpu.use_gpu() and W.shape[-1] >= 128
     if functions and include_boundary:
-        excluded_projector = 0.0
-        for F, level in zip(functions, level_sets):
-            eigenvalues, eigenvectors = np.linalg.eigh(-1j * F)
-            closest_index = np.argmin(np.abs(eigenvalues - level))
-            closest_eigenvalue = eigenvalues[closest_index]
-            boundary = np.isclose(eigenvalues, closest_eigenvalue)
-            excluded = (eigenvalues > closest_eigenvalue) & ~boundary
-            U = eigenvectors[:, excluded]
-            excluded_projector = excluded_projector + U @ U.conj().T
+        if use_gpu_proj:
+            import cupy as cp
+
+            excluded_projector_gpu = 0.0
+            for F, level in zip(functions, level_sets):
+                eigenvalues_gpu, eigenvectors_gpu = cp.linalg.eigh(
+                    -1j * cp.asarray(F)
+                )
+                eigenvalues = cp.asnumpy(eigenvalues_gpu)
+                closest_index = np.argmin(np.abs(eigenvalues - level))
+                closest_eigenvalue = eigenvalues[closest_index]
+                boundary = np.isclose(eigenvalues, closest_eigenvalue)
+                excluded = (eigenvalues > closest_eigenvalue) & ~boundary
+                U_gpu = eigenvectors_gpu[:, cp.asarray(excluded)]
+                excluded_projector_gpu = excluded_projector_gpu + (
+                    U_gpu @ U_gpu.conj().T
+                )
+            excluded_projector = _gpu.to_cpu(excluded_projector_gpu)
+        else:
+            excluded_projector = 0.0
+            for F, level in zip(functions, level_sets):
+                eigenvalues, eigenvectors = np.linalg.eigh(-1j * F)
+                closest_index = np.argmin(np.abs(eigenvalues - level))
+                closest_eigenvalue = eigenvalues[closest_index]
+                boundary = np.isclose(eigenvalues, closest_eigenvalue)
+                excluded = (eigenvalues > closest_eigenvalue) & ~boundary
+                U = eigenvectors[:, excluded]
+                excluded_projector = excluded_projector + U @ U.conj().T
     elif functions:
         excluded_projector = spectral_matrix(
             functions,
@@ -829,7 +1024,14 @@ def project_domain(
 
     identity = np.eye(W.shape[-1], dtype=W.dtype)
     domain_projector = identity - excluded_projector
-    projected = domain_projector @ W @ domain_projector
+    if use_gpu_proj:
+        import cupy as cp
+
+        P_gpu = cp.asarray(domain_projector)
+        W_gpu = cp.asarray(W)
+        projected = cp.asnumpy(P_gpu @ W_gpu @ P_gpu)
+    else:
+        projected = domain_projector @ W @ domain_projector
 
     domain_rank = np.trace(domain_projector)
     if np.isclose(domain_rank, 0.0, rtol=1e-12, atol=1e-12):
@@ -1176,11 +1378,18 @@ class CommutatorPoissonSolver:
         rng=None,
         *,
         eigenvectors=None,
+        device=None,
     ):
         if eigenvectors is not None and constraint_matrix is not None:
             raise ValueError(
                 "Pass either constraint_matrix or eigenvectors, not both."
             )
+
+        self._device_preference = device
+        self._use_gpu = _gpu.use_gpu(device)
+        self._schur_factorization = None
+        self._schur_factorization_gpu = None
+        self._gpu_constraint_csr = None
 
         if eigenvectors is not None:
             active_eigenvectors = _orthonormal_eigenvector_columns(eigenvectors)
@@ -1225,16 +1434,33 @@ class CommutatorPoissonSolver:
             )
 
         num_rows = self.constraint_operator.shape[0]
+        backend_tag = "GPU" if self._use_gpu else "CPU"
         print(
-            f"CommutatorPoissonSolver: retained {num_rows} constraint rows.",
+            f"CommutatorPoissonSolver: retained {num_rows} constraint rows ({backend_tag}).",
             flush=True,
         )
         self._factor_schur_complement()
 
     @classmethod
-    def from_eigenvectors(cls, eigenvectors):
+    def from_eigenvectors(cls, eigenvectors, *, device=None):
         """Construct a solver directly from an iterable of active vectors."""
-        return cls(eigenvectors=eigenvectors)
+        return cls(eigenvectors=eigenvectors, device=device)
+
+    def __getstate__(self):
+        """Prepare a CPU-portable pickle state without CuPy objects."""
+        state = self.__dict__.copy()
+        if (
+            state.get("_schur_factorization") is None
+            and state.get("_schur_factorization_gpu") is not None
+        ):
+            lu_gpu, piv_gpu = state["_schur_factorization_gpu"]
+            state["_schur_factorization"] = (
+                _gpu.to_cpu(lu_gpu),
+                _gpu.to_cpu(piv_gpu),
+            )
+        state["_schur_factorization_gpu"] = None
+        state["_gpu_constraint_csr"] = None
+        return state
 
     def __setstate__(self, state):
         """Restore operator attributes missing from older solver pickles."""
@@ -1245,6 +1471,14 @@ class CommutatorPoissonSolver:
             )
         if "_uses_eigenvector_constraints" not in state:
             self._uses_eigenvector_constraints = False
+        if "_device_preference" not in state:
+            self._device_preference = None
+        self._schur_factorization_gpu = None
+        self._gpu_constraint_csr = None
+        try:
+            self._use_gpu = _gpu.use_gpu(self._device_preference)
+        except RuntimeError:
+            self._use_gpu = False
 
     def _initialize_matrix_constraints(
         self, constraint_matrix, num_active_eigenvalues, rng
@@ -1346,10 +1580,51 @@ class CommutatorPoissonSolver:
         rows = _materialize_commutator_rows(constraint_matrix, indices)
         return rows.multiply(inverse_norms[indices, np.newaxis]).tocsr()
 
+    def _ensure_gpu_schur(self):
+        """Ensure GPU Schur factorization and sparse basis (if any) are ready."""
+        import cupy as cp
+
+        if self.constraint_rank == 0:
+            return
+        if self._schur_factorization_gpu is None:
+            if self._schur_factorization is None:
+                self._factor_schur_complement()
+            else:
+                lu_cpu, piv_cpu = self._schur_factorization
+                self._schur_factorization_gpu = (
+                    cp.asarray(lu_cpu),
+                    cp.asarray(piv_cpu, dtype=cp.int32),
+                )
+        if not self._uses_eigenvector_constraints and self._gpu_constraint_csr is None:
+            import cupyx.scipy.sparse as csp
+
+            self._gpu_constraint_csr = csp.csr_matrix(
+                self.constraint_row_basis.astype(np.complex128, copy=False)
+            )
+
+    def _ensure_cpu_schur(self):
+        """Ensure CPU Schur factorization is available."""
+        if self.constraint_rank == 0:
+            return
+        if self._schur_factorization is None:
+            if self._schur_factorization_gpu is not None:
+                lu_gpu, piv_gpu = self._schur_factorization_gpu
+                self._schur_factorization = (
+                    _gpu.to_cpu(lu_gpu),
+                    _gpu.to_cpu(piv_gpu),
+                )
+            else:
+                self._factor_schur_complement()
+
     def _factor_schur_complement(self):
         """Materialize and LU-factor ``-V A**-1 V*`` for reuse."""
         if self.constraint_rank == 0:
             self._schur_factorization = None
+            self._schur_factorization_gpu = None
+            return
+
+        if self._use_gpu:
+            self._factor_schur_complement_gpu()
             return
 
         N = self.matrix_size
@@ -1374,8 +1649,107 @@ class CommutatorPoissonSolver:
 
         self._schur_factorization = scipy.linalg.lu_factor(schur)
 
-    def solve(self, W):
-        """Solve the constrained Poisson equation for one matrix."""
+    def _factor_schur_complement_gpu(self):
+        """Batched GPU assembly and LU factorization of ``-V A**-1 V*``."""
+        import cupy as cp
+        import cupyx.scipy.linalg as cpla
+
+        N = self.matrix_size
+        rank = self.constraint_rank
+        schur_gpu = cp.empty((rank, rank), dtype=cp.complex128)
+
+        # Keep temporary batch VRAM under ~128 MB even for large N.
+        bytes_per_mat = max(1, N * N * 16 * 3)
+        batch_size = max(1, min(rank, (128 * 1024 * 1024) // bytes_per_mat))
+
+        if self._uses_eigenvector_constraints:
+            V = self.constraint_operator
+            for start in range(0, rank, batch_size):
+                end = min(start + batch_size, rank)
+                rhs_batch = V.rmatvec_basis_batch_gpu(start, end)
+                P_batch = _gpu.solve_poisson_gpu(rhs_batch, skewherm=False)
+                # matvec_gpu returns shape (B, rank); transpose into columns
+                schur_gpu[:, start:end] = -V.matvec_gpu(P_batch).T
+        else:
+            import cupyx.scipy.sparse as csp
+
+            V_csr = csp.csr_matrix(
+                self.constraint_row_basis.astype(np.complex128, copy=False)
+            )
+            self._gpu_constraint_csr = V_csr
+            V_H_csc = V_csr.conj().T.tocsc()
+            for start in range(0, rank, batch_size):
+                end = min(start + batch_size, rank)
+                # Columns start:end of V^H are rows start:end of conj(V)
+                rhs_batch = V_H_csc[:, start:end].toarray().T.reshape(-1, N, N)
+                P_batch = _gpu.solve_poisson_gpu(rhs_batch, skewherm=False)
+                P_cols = P_batch.reshape(-1, N * N).T
+                schur_gpu[:, start:end] = -(V_csr @ P_cols)
+
+        self._schur_factorization_gpu = cpla.lu_factor(schur_gpu)
+        self._schur_factorization = None
+
+    def _solve_gpu(self, W_gpu, *, assume_skew_hermitian=None):
+        """Solve the constrained Poisson equation for one GPU matrix."""
+        import cupy as cp
+        import cupyx.scipy.linalg as cpla
+
+        N = self.matrix_size
+        W_gpu = _gpu.to_gpu(W_gpu)
+        if W_gpu.shape != (N, N):
+            raise ValueError(f"W must have shape {(N, N)}, got {W_gpu.shape}.")
+        if W_gpu.dtype not in (cp.complex64, cp.complex128):
+            W_gpu = W_gpu.astype(cp.complex128, copy=False)
+
+        if assume_skew_hermitian is None:
+            is_skew = bool(
+                cp.allclose(W_gpu.conj().T, -W_gpu, rtol=1e-10, atol=1e-12)
+            )
+        else:
+            is_skew = bool(assume_skew_hermitian)
+
+        P = _gpu.solve_poisson_gpu(W_gpu, skewherm=is_skew)
+
+        if self.constraint_rank:
+            self._ensure_gpu_schur()
+            if self._uses_eigenvector_constraints:
+                V = self.constraint_operator
+                if is_skew:
+                    schur_rhs = V.matvec_skew_hermitian_gpu(P)
+                else:
+                    schur_rhs = V.matvec_gpu(P)
+                multipliers = cpla.lu_solve(
+                    self._schur_factorization_gpu, -schur_rhs
+                )
+                if is_skew:
+                    correction = V.rmatvec_skew_hermitian_gpu(multipliers)
+                else:
+                    correction = V.rmatvec_gpu(multipliers)
+            else:
+                V_csr = self._gpu_constraint_csr
+                schur_rhs = V_csr @ P.ravel()
+                multipliers = cpla.lu_solve(
+                    self._schur_factorization_gpu, -schur_rhs
+                )
+                correction = (V_csr.conj().T @ multipliers).reshape(N, N)
+
+            P = _gpu.solve_poisson_gpu(W_gpu - correction, skewherm=is_skew)
+
+        return P
+
+    def solve(self, W, *, assume_skew_hermitian=None):
+        """Solve the constrained Poisson equation for one matrix.
+
+        Accepts either a NumPy array or a CuPy array. Returns the same array
+        type as ``W``.
+        """
+        input_is_gpu = _gpu.is_gpu_array(W)
+        if input_is_gpu or self._use_gpu:
+            P_gpu = self._solve_gpu(
+                W, assume_skew_hermitian=assume_skew_hermitian
+            )
+            return P_gpu if input_is_gpu else _gpu.to_cpu(P_gpu)
+
         W = np.asarray(W)
         N = self.matrix_size
         if W.shape != (N, N):
@@ -1385,10 +1759,18 @@ class CommutatorPoissonSolver:
         P = qf.solve_poisson(W)
 
         if self.constraint_rank:
+            self._ensure_cpu_schur()
             V = self.constraint_operator
-            use_skew_shortcut = self._uses_eigenvector_constraints and np.allclose(
-                W.conj().T, -W, rtol=1e-10, atol=1e-12
-            )
+            if assume_skew_hermitian is None:
+                use_skew_shortcut = (
+                    self._uses_eigenvector_constraints
+                    and np.allclose(W.conj().T, -W, rtol=1e-10, atol=1e-12)
+                )
+            else:
+                use_skew_shortcut = (
+                    self._uses_eigenvector_constraints
+                    and bool(assume_skew_hermitian)
+                )
             if use_skew_shortcut:
                 schur_rhs = V.matvec_skew_hermitian(P)
             else:
