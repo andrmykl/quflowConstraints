@@ -15,6 +15,7 @@ import sys
 import warnings
 
 import numpy as np
+from numba import njit
 
 from .geometry import hbar
 
@@ -550,6 +551,38 @@ def _get_kernels():
     return _KERNEL_MODULE_CACHE[dev_id]
 
 
+@njit
+def _compute_tridiag_factors_cpu(N, bc):
+    """Precompute quantized Laplacian and Thomas factors in float64."""
+    d_mat = np.zeros((N, N), dtype=np.float64)
+    off_mat = np.zeros((N, N), dtype=np.float64)
+    w_mat = np.zeros((N, N), dtype=np.float64)
+    inv_d_mat = np.zeros((N, N), dtype=np.float64)
+
+    for absm in range(N):
+        L = N - absm
+        for idx in range(L):
+            k = float(idx)
+            d_k = -((N - 1) * (2.0 * k + 1.0 + absm) - 2.0 * k * (k + absm))
+            off_k = math.sqrt(((k + absm) * (N - k - absm)) * (k * (N - k)))
+            if bc and absm == 0 and idx == 0:
+                d_k -= 0.5
+            d_mat[absm, idx] = d_k
+            off_mat[absm, idx] = off_k
+
+        if bc:
+            d_eff = d_mat[absm, 0]
+            inv_d_mat[absm, 0] = 1.0 / d_eff
+            for idx in range(1, L):
+                off_k = off_mat[absm, idx]
+                w_k = off_k / d_eff
+                w_mat[absm, idx] = w_k
+                d_eff = d_mat[absm, idx] - w_k * off_k
+                inv_d_mat[absm, idx] = 1.0 / d_eff
+
+    return d_mat, off_mat, w_mat, inv_d_mat
+
+
 def _get_tridiag_factors(N: int, real_dtype, bc: bool = True):
     """Precompute and cache Thomas-algorithm factors on GPU for size ``N``."""
     import cupy as cp
@@ -560,32 +593,7 @@ def _get_tridiag_factors(N: int, real_dtype, bc: bool = True):
     if key in _TRIDIAG_CACHE:
         return _TRIDIAG_CACHE[key]
 
-    # Always factor in float64 for accuracy, then cast to requested real_dtype.
-    d_mat = np.zeros((N, N), dtype=np.float64)
-    off_mat = np.zeros((N, N), dtype=np.float64)
-    w_mat = np.zeros((N, N), dtype=np.float64) if bc else None
-    inv_d_mat = np.zeros((N, N), dtype=np.float64) if bc else None
-
-    for absm in range(N):
-        L = N - absm
-        k = np.arange(L, dtype=np.float64)
-        d = -((N - 1) * (2.0 * k + 1.0 + absm) - 2.0 * k * (k + absm))
-        off = np.sqrt(((k + absm) * (N - k - absm)) * (k * (N - k)))
-        if bc and absm == 0:
-            d[0] -= 0.5
-
-        d_mat[absm, :L] = d
-        off_mat[absm, :L] = off
-
-        if bc:
-            # Precompute Thomas elimination factors (non-singular with bc=True)
-            d_eff = d[0]
-            inv_d_mat[absm, 0] = 1.0 / d_eff
-            for idx in range(1, L):
-                w_k = off[idx] / d_eff
-                w_mat[absm, idx] = w_k
-                d_eff = d[idx] - w_k * off[idx]
-                inv_d_mat[absm, idx] = 1.0 / d_eff
+    d_mat, off_mat, w_mat, inv_d_mat = _compute_tridiag_factors_cpu(int(N), bool(bc))
 
     factors = {
         "d": cp.asarray(d_mat.astype(real_dtype, copy=False)),

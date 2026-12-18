@@ -1658,10 +1658,14 @@ class CommutatorPoissonSolver:
         rank = self.constraint_rank
         schur_gpu = cp.empty((rank, rank), dtype=cp.complex128)
 
-        # Keep temporary batch VRAM under ~128 MB even for large N.
+        # Size batches dynamically from free VRAM (up to 1 GB) so large N (e.g. 1024)
+        # runs in big GPU batches without risking OOM.
+        free_bytes, _ = cp.cuda.runtime.memGetInfo()
+        budget_bytes = min(1024 * 1024 * 1024, max(128 * 1024 * 1024, free_bytes // 6))
         bytes_per_mat = max(1, N * N * 16 * 3)
-        batch_size = max(1, min(rank, (128 * 1024 * 1024) // bytes_per_mat))
+        batch_size = max(1, min(rank, budget_bytes // bytes_per_mat))
 
+        show_progress = rank >= 1000
         if self._uses_eigenvector_constraints:
             V = self.constraint_operator
             for start in range(0, rank, batch_size):
@@ -1670,6 +1674,11 @@ class CommutatorPoissonSolver:
                 P_batch = _gpu.solve_poisson_gpu(rhs_batch, skewherm=False)
                 # matvec_gpu returns shape (B, rank); transpose into columns
                 schur_gpu[:, start:end] = -V.matvec_gpu(P_batch).T
+                if show_progress and (end == rank or (start // batch_size) % 10 == 0):
+                    print(
+                        f"CommutatorPoissonSolver: assembling Schur complement {end}/{rank}...",
+                        flush=True,
+                    )
         else:
             import cupyx.scipy.sparse as csp
 
@@ -1685,6 +1694,11 @@ class CommutatorPoissonSolver:
                 P_batch = _gpu.solve_poisson_gpu(rhs_batch, skewherm=False)
                 P_cols = P_batch.reshape(-1, N * N).T
                 schur_gpu[:, start:end] = -(V_csr @ P_cols)
+                if show_progress and (end == rank or (start // batch_size) % 10 == 0):
+                    print(
+                        f"CommutatorPoissonSolver: assembling Schur complement {end}/{rank}...",
+                        flush=True,
+                    )
 
         self._schur_factorization_gpu = cpla.lu_factor(schur_gpu)
         self._schur_factorization = None
