@@ -148,8 +148,16 @@ def test_commutator_poisson_solver_gpu_matches_cpu(mode):
         solver_cpu = CommutatorPoissonSolver(Fc, 2, rng=0, device="cpu")
         solver_gpu = CommutatorPoissonSolver(Fc, 2, rng=0, device="gpu")
 
-    for W in [_random_skew_herm(N, seed=11), _random_general(N, seed=12)]:
-        P_cpu = solver_cpu.solve(W)
+    for is_skew, W in [
+        (True, _random_skew_herm(N, seed=11)),
+        (False, _random_general(N, seed=12)),
+    ]:
+        prev_skew = qf.laplacian.cpu.select_skewherm(is_skew)
+        try:
+            P_cpu = solver_cpu.solve(W)
+        finally:
+            qf.laplacian.cpu.select_skewherm(prev_skew)
+
         P_gpu_from_np = solver_gpu.solve(W)
         P_gpu_from_cp = solver_gpu.solve(cp.asarray(W))
 

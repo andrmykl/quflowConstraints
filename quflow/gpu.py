@@ -563,8 +563,8 @@ def _get_tridiag_factors(N: int, real_dtype, bc: bool = True):
     # Always factor in float64 for accuracy, then cast to requested real_dtype.
     d_mat = np.zeros((N, N), dtype=np.float64)
     off_mat = np.zeros((N, N), dtype=np.float64)
-    w_mat = np.zeros((N, N), dtype=np.float64)
-    inv_d_mat = np.zeros((N, N), dtype=np.float64)
+    w_mat = np.zeros((N, N), dtype=np.float64) if bc else None
+    inv_d_mat = np.zeros((N, N), dtype=np.float64) if bc else None
 
     for absm in range(N):
         L = N - absm
@@ -577,21 +577,23 @@ def _get_tridiag_factors(N: int, real_dtype, bc: bool = True):
         d_mat[absm, :L] = d
         off_mat[absm, :L] = off
 
-        # Precompute Thomas elimination factors
-        d_eff = d[0]
-        inv_d_mat[absm, 0] = 1.0 / d_eff
-        for idx in range(1, L):
-            w_k = off[idx] / d_eff
-            w_mat[absm, idx] = w_k
-            d_eff = d[idx] - w_k * off[idx]
-            inv_d_mat[absm, idx] = 1.0 / d_eff
+        if bc:
+            # Precompute Thomas elimination factors (non-singular with bc=True)
+            d_eff = d[0]
+            inv_d_mat[absm, 0] = 1.0 / d_eff
+            for idx in range(1, L):
+                w_k = off[idx] / d_eff
+                w_mat[absm, idx] = w_k
+                d_eff = d[idx] - w_k * off[idx]
+                inv_d_mat[absm, idx] = 1.0 / d_eff
 
     factors = {
         "d": cp.asarray(d_mat.astype(real_dtype, copy=False)),
         "off": cp.asarray(off_mat.astype(real_dtype, copy=False)),
-        "w": cp.asarray(w_mat.astype(real_dtype, copy=False)),
-        "inv_d": cp.asarray(inv_d_mat.astype(real_dtype, copy=False)),
     }
+    if bc:
+        factors["w"] = cp.asarray(w_mat.astype(real_dtype, copy=False))
+        factors["inv_d"] = cp.asarray(inv_d_mat.astype(real_dtype, copy=False))
     _TRIDIAG_CACHE[key] = factors
     return factors
 
