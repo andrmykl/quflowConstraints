@@ -2,43 +2,55 @@
 const template = `
 <style>
   .qf {
-    box-sizing:border-box; width:100%; max-width:800px; margin:auto;
+    box-sizing:border-box; width:100%; margin:auto;
     background:#f8fafc; color:#192b41; border:1px solid #dae2eb; border-radius:14px;
     padding:14px clamp(12px, 3%, 26px) 16px;
     font:14px/1.4 system-ui,sans-serif; font-variant-numeric:tabular-nums;
   }
   .qf * {box-sizing:border-box}
   .qf .row {display:flex; align-items:center; gap:12px}
-  .qf .top {justify-content:space-between; flex-wrap:wrap}
-  .qf .top strong {font:600 15px ui-monospace,monospace}
+  .qf .top, .qf .actions {flex-wrap:wrap}
+  .qf .top strong {font:600 17px ui-monospace,monospace; margin-right:auto}
+  .qf .actions {gap:8px}
   .qf button {
     cursor:pointer; border:1px solid #cad6e3; color:inherit; background:white;
-    border-radius:7px; font:500 13px system-ui,sans-serif; padding:7px 12px;
+    border-radius:7px; font:500 15px system-ui,sans-serif; padding:9px 16px;
   }
   .qf button:hover {background:#edf2f7}
   .qf button:disabled {opacity:.55; cursor:default}
+  .qf .lighting {display:flex; align-items:center; gap:8px}
+  .qf .lighting::after {
+    content:""; width:30px; height:18px; border-radius:10px;
+    background:radial-gradient(circle at 9px center, white 5.5px, transparent 6.5px) #7b8a9d;
+  }
+  .qf .lighting[aria-pressed="true"]::after {
+    background:radial-gradient(circle at 21px center, white 5.5px, transparent 6.5px) #215782;
+  }
   .qf .play {min-width:80px; border-color:#153e63; background:#153e63; color:white}
   .qf .play:hover {background:#215782}
   .qf input {width:100%; min-width:40px; margin:0; cursor:pointer; accent-color:#215782}
   .qf .stage {
-    position:relative; width:min(100%, 490px); aspect-ratio:1; margin:0 auto;
+    position:relative; width:100%; aspect-ratio:1; margin:0 auto;
     cursor:grab; touch-action:none; user-select:none;
   }
   .qf .stage:active {cursor:grabbing}
   .qf .stage canvas {position:absolute; inset:0; width:100%; height:100%}
-  .qf .legend {max-width:285px; margin:4px auto 0}
-  .qf .legend canvas {width:100%; display:block; height:9px; border-radius:2px}
-  .qf .values {justify-content:space-between; font-size:12px}
+  .qf .legend {max-width:400px; margin:4px auto 0}
+  .qf .legend canvas {width:100%; display:block; height:12px; border-radius:2px}
+  .qf .values {justify-content:space-between}
   .qf .values span {flex:1}
   .qf .values span:last-child {text-align:right}
   .qf .values span:nth-child(2) {text-align:center}
-  .qf .hint {color:#52657a; text-align:center; font-size:12px; margin:10px 0 14px}
-  .qf .counter {white-space:nowrap; font-size:13px}
+  .qf .hint {color:#52657a; text-align:center; margin:10px 0 14px}
+  .qf .counter {white-space:nowrap; font-size:15px}
 </style>
 <div class="qf">
   <div class="row top">
     <strong></strong>
-    <button type="button" class="reset">Reset view</button>
+    <div class="row actions">
+      <button type="button" class="lighting" title="Turn off for unshaded field colors">3D lighting</button>
+      <button type="button" class="reset">Reset view</button>
+    </div>
   </div>
   <div class="stage">
     <canvas aria-label="Draggable simulation sphere"></canvas>
@@ -74,11 +86,32 @@ uniform sampler2D palette;
 uniform mat4 view;
 uniform float zoom;
 uniform float pole;
+uniform bool lighting;
 const float PI = 3.141592653589793;
+
+// Light the surface in camera coordinates, independently of the field's rotation.
+vec3 illuminate(vec3 rgb, vec3 normal) {
+    vec3 light = normalize(vec3(-0.62, 0.78, 0.75));
+    vec3 halfVector = normalize(light + vec3(0.0, 0.0, 1.0));
+    float diffuse = smoothstep(-0.55, 0.95, dot(normal, light));
+    float specular = pow(max(dot(normal, halfVector), 0.0), 65.0);
+    float rim = pow(1.0 - normal.z, 3.0);
+    vec3 shaded = rgb * mix(vec3(0.57, 0.62, 0.69), vec3(1.0), diffuse);
+    vec3 surface = mix(shaded, vec3(1.0), 0.42 * specular);
+    return mix(surface, vec3(0.67, 0.77, 0.86), 0.55 * rim);
+}
+
 void main() {
     vec2 xy = position / zoom;
     float radius = length(xy);
     float pixel = fwidth(radius);
+    // A soft contact shadow follows the projected radius as the user zooms.
+    vec2 offset = (xy - vec2(0.075, -0.997)) / vec2(0.44, 0.032);
+    float shadow = lighting ? 0.28 * exp(-dot(offset, offset)) : 0.0;
+    if (radius >= 1.0) {
+        color = vec4(0.08, 0.15, 0.24, shadow);
+        return;
+    }
     vec3 normal = vec3(xy, sqrt(max(0.0, 1.0 - dot(xy, xy))));
     // The transpose of the rotation maps screen coordinates back to the field.
     vec3 p = normal * mat3(view);
@@ -95,7 +128,7 @@ void main() {
     value = mix(pole, value, min(1.0, 2.0*row));
     vec3 rgb = texture(palette, vec2((255.0*value + 0.5)/256.0, 0.5)).rgb;
     float alpha = 1.0 - smoothstep(1.0 - pixel, 1.0, radius);
-    color = vec4(rgb * (1.0 - 0.16 * pow(1.0 - normal.z, 2.0)), alpha);
+    color = vec4(lighting ? illuminate(rgb, normal) : rgb, mix(shadow, 1.0, alpha));
 }`;
 
 function renderer(canvas, n, colors) {
@@ -118,6 +151,7 @@ function renderer(canvas, n, colors) {
     gl.useProgram(program);
     const uniform = name => gl.getUniformLocation(program, name);
     const view = uniform("view"), zoom = uniform("zoom"), pole = uniform("pole");
+    const lighting = uniform("lighting");
     gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1); // QuFlow longitude counts are odd.
     function texture(name, unit, wrap) {
         const tex = gl.createTexture();
@@ -134,6 +168,9 @@ function renderer(canvas, n, colors) {
     const field = texture("field", 0, gl.REPEAT);
     gl.texStorage2D(gl.TEXTURE_2D, 1, gl.R8, width, n);
     return {
+        setLighting(enabled) {
+            gl.uniform1i(lighting, enabled);
+        },
         upload(data) {
             gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, width, n, gl.RED, gl.UNSIGNED_BYTE, data);
             gl.uniform1f(pole, data.subarray(0, width).reduce((a, b) => a + b, 0) / (255 * width));
@@ -190,6 +227,8 @@ function mount(el, config, frames) {
     const stage = find(".stage"), [canvas, overlay] = stage.querySelectorAll("canvas");
     const play = find(".play"), slider = find("input"), counter = find(".counter");
     const {n, fps, count, time, limit, outlines} = config;
+    find(".qf").style.maxWidth = config.width + "px";
+    stage.style.maxWidth = config.globe_size + "px";
     const colors = Uint8Array.from(config.colors);
     let globe;
     try {
@@ -207,6 +246,16 @@ function mount(el, config, frames) {
 
     const initialZoom = 0.94;
     let view = new DOMMatrix(), zoom = initialZoom;
+    const lighting = find(".lighting");
+    function setLighting(enabled) {
+        lighting.setAttribute("aria-pressed", String(enabled));
+        globe.setLighting(enabled);
+    }
+    setLighting(config.lighting);
+    lighting.onclick = () => {
+        setLighting(lighting.getAttribute("aria-pressed") !== "true");
+        globe.draw(view, zoom);
+    };
     function redraw() {
         globe.draw(view, zoom);
         if (outlines.length) drawOutlines(overlay, outlines, view, zoom);

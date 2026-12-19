@@ -125,6 +125,13 @@ viewer
 ```
 
 Drag to rotate, scroll to zoom and use the slider to inspect a frame.
+The viewer is up to 1120 pixels wide with an 800-pixel square animation area.
+For a larger view, pass `width=1400, globe_size=1000` to `qf.sphere_viewer`.
+Both sizes adapt to the available width in the notebook or exported HTML.
+The **3D lighting** button toggles shading, highlights and a soft shadow.
+Switch it off to compare colors directly with the legend, or pass
+`lighting=False` to start with unshaded colors.
+
 The [constraints notebook](notebooks/constraint-example/constraints_notebook.ipynb)
 uses `sim['funL2']` and `constraint_animation_args=[islands, level_sets]` to
 include the domain boundaries. Select one component for multicomponent runs,

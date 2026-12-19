@@ -19,6 +19,31 @@ def test_movie_has_one_color_scale_and_preserves_input():
     assert viewer._config["time"] == [0, 0.25]
     assert viewer._config["fps"] == 12.5
     assert viewer._config["outlines"] == []
+    assert viewer._config["width"] == 1120
+    assert viewer._config["globe_size"] == 800
+    assert viewer._config["lighting"] is True
+
+
+def test_custom_display_in_html(tmp_path):
+    viewer = qf.sphere_viewer(np.zeros((1, 4, 7)), width=np.int64(1400),
+                              globe_size=1000, lighting=False)
+    path = tmp_path / "large.html"
+    viewer.save_html(path)
+    html = path.read_text(encoding="utf-8")
+    assert '"width":1400' in html and '"globe_size":1000' in html
+    assert '"lighting":false' in html
+
+
+def test_invalid_lighting():
+    with pytest.raises(ValueError, match="lighting"):
+        qf.sphere_viewer(np.zeros((1, 4, 7)), lighting="off")
+
+
+@pytest.mark.parametrize("name", ["width", "globe_size"])
+@pytest.mark.parametrize("value", [0, -1, 1.5, True, "100%"])
+def test_invalid_dimensions(name, value):
+    with pytest.raises(ValueError, match=name):
+        qf.sphere_viewer(np.zeros((1, 4, 7)), **{name: value})
 
 
 def test_zero_field_offline_export_without_widget(tmp_path, monkeypatch):

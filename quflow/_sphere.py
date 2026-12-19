@@ -72,7 +72,7 @@ class _SphereViewer:
 <title>QuFlow | Sphere viewer</title>
 <style>
 body { margin: 0; background: #eef2f6; display: grid; min-height: 100vh; place-items: center; }
-main { width: min(100%, 840px); }
+main { width: 100%; min-width: 0; }
 </style>
 <main></main>
 <script type="module">
@@ -91,7 +91,7 @@ mount(document.querySelector("main"), config, frames);
 
 
 def sphere_viewer(states, constraint_animation_args=None, *, time=None, fps=25,
-                  cmap="RdBu_r"):
+                  cmap="RdBu_r", width=1120, globe_size=800, lighting=True):
     """Display a draggable globe in a notebook or export it as standalone HTML.
 
     Parameters
@@ -107,6 +107,14 @@ def sphere_viewer(states, constraint_animation_args=None, *, time=None, fps=25,
         Playback speed in frames per second.
     cmap : str or matplotlib.colors.Colormap, default 'RdBu_r'
         Colormap evaluated over the same symmetric limits for all frames.
+    width : int, default 1120
+        Maximum width of the whole viewer in pixels.
+    globe_size : int, default 800
+        Maximum side length of the square animation area in pixels. Both
+        the viewer and the animation shrink to fit narrower containers.
+    lighting : bool, default True
+        Start with shading, a highlight and a shadow. Turn off 3D lighting
+        in the viewer to compare the unshaded colors with the legend.
 
     Returns
     -------
@@ -117,6 +125,12 @@ def sphere_viewer(states, constraint_animation_args=None, *, time=None, fps=25,
         values. For long runs, slice states and time with the same stride.
     """
     from matplotlib.pyplot import get_cmap
+
+    for name, size in (("width", width), ("globe_size", globe_size)):
+        if isinstance(size, bool) or not isinstance(size, (int, np.integer)) or size <= 0:
+            raise ValueError(f"{name} must be a positive integer in pixels.")
+    if not isinstance(lighting, (bool, np.bool_)):
+        raise ValueError("lighting must be True or False.")
 
     states = np.asarray(states)
     if (states.ndim != 3 or not len(states) or states.shape[1] < 2
@@ -153,5 +167,6 @@ def sphere_viewer(states, constraint_animation_args=None, *, time=None, fps=25,
 
     colors = get_cmap(cmap)(np.linspace(0, 1, 256), bytes=True)
     config = dict(n=states.shape[1], count=len(states), fps=float(fps), time=time,
+                  width=int(width), globe_size=int(globe_size), lighting=bool(lighting),
                   limit=limit, colors=colors.ravel().tolist(), outlines=outlines)
     return _SphereViewer(frames.tobytes(), config)
