@@ -24,6 +24,7 @@ setup_args = {
     'packages': find_packages(),
     'version': __version__,
     'include_package_data': True,
+    'package_data': {'quflow': ['_sphere.js']},
     'install_requires': [
         'numpy',
         'numba',
@@ -37,6 +38,7 @@ setup_args = {
         'ducc0>=0.36.0',
     ],
     'extras_require': {'test': ['pytest>=7'],
+                       'viewer': ['anywidget>=0.9'],
                        'docs': ['sphinx>=7', 'numpydoc', 'furo'],
                        'maps': ['cartopy']},
     'classifiers': ['Development Status :: 3 - Alpha',

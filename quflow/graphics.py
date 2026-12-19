@@ -1,4 +1,5 @@
 from .transforms import as_fun, mat2shr
+from ._sphere import sphere_viewer
 import numpy as np
 from typing import Optional
 import matplotlib.pyplot as plt

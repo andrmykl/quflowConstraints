@@ -37,8 +37,8 @@ git clone https://github.com/klasmodin/quflow.git
 cd quflow
 pip install .
 ```
-Optional extras: `pip install ".[test]"` for running the tests, `".[docs]"` for building
-the documentation, and `".[maps]"` for map projections in plots.
+Optional extras include `".[test]"` for running tests, `".[docs]"` for building
+documentation, `".[maps]"` for map projections and `".[viewer]"` for interactive globes.
 
 Alternatively, it can be installed via the included `conda` environment
 description file `quflow-env.yaml`. A new conda environment named `quflow`
@@ -71,6 +71,7 @@ Optional:
 - `cupy`: GPU (CUDA) computations;
 - `pytest`: running the tests;
 - `jupyter`, `ipywidgets`: the example notebooks;
+- `anywidget`: inline playback of interactive globes;
 - `sphinx`, `numpydoc`, `furo`: building the documentation.
 
 ## Quick start
@@ -110,6 +111,34 @@ The example notebooks [`notebooks/basic-example/basic-example.ipynb`](notebooks/
 and [`notebooks/basic-cluster-simulation/basic-cluster-simulation.ipynb`](notebooks/basic-cluster-simulation/basic-cluster-simulation.ipynb)
 demonstrate more functionality: forcing, viscosity, time-dependent forcing,
 tracers, MHD and cluster simulations.
+
+## Interactive sphere viewer
+
+To explore a saved simulation in VS Code, Cursor or JupyterLab, install
+`pip install ".[viewer]"` from this checkout or run `%pip install anywidget` in
+the notebook kernel if QuFlow is already installed. Display the viewer as the
+last expression in a cell.
+
+```python
+viewer = qf.sphere_viewer(sim['fun'], time=sim['time'], fps=25)
+viewer
+```
+
+Drag to rotate, scroll to zoom and use the slider to inspect a frame.
+The [constraints notebook](notebooks/constraint-example/constraints_notebook.ipynb)
+uses `sim['funL2']` and `constraint_animation_args=[islands, level_sets]` to
+include the domain boundaries. Select one component for multicomponent runs,
+e.g. `sim['fun', :, 0]`.
+
+To share the interactive globe or use it when inline widgets are unavailable,
+run `viewer.save_html("simulation_3d.html")` and open the file in a WebGL 2
+browser. HTML export works without `anywidget`, and the file needs no kernel
+or internet connection.
+
+The viewer sends all selected frames to the browser as 8-bit values with a
+shared color scale. For long runs, read fewer frames directly from HDF5 with
+`qf.sphere_viewer(sim['fun', ::5], time=sim['time', ::5])`. The original
+simulation data remains unchanged.
 
 ## Conventions
 
