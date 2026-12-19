@@ -91,7 +91,7 @@ mount(document.querySelector("main"), config, frames);
 
 
 def sphere_viewer(states, constraint_animation_args=None, *, time=None, fps=25,
-                  cmap="RdBu_r", width=1120, globe_size=800, lighting=True):
+                  cmap="RdBu_r", width=1240, globe_size=840, lighting=True):
     """Display a draggable globe in a notebook or export it as standalone HTML.
 
     Parameters
@@ -107,11 +107,12 @@ def sphere_viewer(states, constraint_animation_args=None, *, time=None, fps=25,
         Playback speed in frames per second.
     cmap : str or matplotlib.colors.Colormap, default 'RdBu_r'
         Colormap evaluated over the same symmetric limits for all frames.
-    width : int, default 1120
-        Maximum width of the whole viewer in pixels.
-    globe_size : int, default 800
-        Maximum side length of the square animation area in pixels. Both
-        the viewer and the animation shrink to fit narrower containers.
+    width : int, default 1240
+        Maximum viewer width in pixels. Controls move below the globe
+        when the notebook cell is too narrow to fit them beside it.
+    globe_size : int, default 840
+        Maximum animation height in pixels. The canvas fills the available
+        width and the globe scales with the shorter side to stay circular.
     lighting : bool, default True
         Start with shading, a highlight and a shadow. Turn off 3D lighting
         in the viewer to compare the unshaded colors with the legend.

@@ -4,14 +4,19 @@ const template = `
   .qf {
     box-sizing:border-box; width:100%; margin:auto;
     background:#f8fafc; color:#192b41; border:1px solid #dae2eb; border-radius:14px;
-    padding:14px clamp(12px, 3%, 26px) 16px;
+    container-type:inline-size; overflow:hidden;
     font:14px/1.4 system-ui,sans-serif; font-variant-numeric:tabular-nums;
   }
   .qf * {box-sizing:border-box}
+  .qf .layout {display:grid; grid-template-columns:minmax(0, 1fr); align-items:center}
   .qf .row {display:flex; align-items:center; gap:12px}
-  .qf .top, .qf .actions {flex-wrap:wrap}
-  .qf .top strong {font:600 17px ui-monospace,monospace; margin-right:auto}
-  .qf .actions {gap:8px}
+  .qf .controls {
+    display:grid; align-items:center; grid-template-columns:minmax(0,1fr) clamp(274px,40%,340px);
+    gap:12px 24px; padding:14px 18px; background:white; border-top:1px solid #dae2eb;
+  }
+  .qf .readout {justify-content:space-between; flex-wrap:wrap; gap:4px 12px}
+  .qf .readout strong {font:600 17px ui-monospace,monospace}
+  .qf .actions {gap:8px; flex-wrap:wrap; justify-content:center}
   .qf button {
     cursor:pointer; border:1px solid #cad6e3; color:inherit; background:white;
     border-radius:7px; font:500 15px system-ui,sans-serif; padding:9px 16px;
@@ -30,41 +35,72 @@ const template = `
   .qf .play:hover {background:#215782}
   .qf input {width:100%; min-width:40px; margin:0; cursor:pointer; accent-color:#215782}
   .qf .stage {
-    position:relative; width:100%; aspect-ratio:1; margin:0 auto;
+    position:relative; width:100%; aspect-ratio:1;
+    max-height:min(var(--globe-size), max(420px, 100vh - 210px));
     cursor:grab; touch-action:none; user-select:none;
   }
   .qf .stage:active {cursor:grabbing}
   .qf .stage canvas {position:absolute; inset:0; width:100%; height:100%}
-  .qf .legend {max-width:400px; margin:4px auto 0}
+  .qf .legend {min-width:0}
   .qf .legend canvas {width:100%; display:block; height:12px; border-radius:2px}
   .qf .values {justify-content:space-between}
   .qf .values span {flex:1}
   .qf .values span:last-child {text-align:right}
   .qf .values span:nth-child(2) {text-align:center}
-  .qf .hint {color:#52657a; text-align:center; margin:10px 0 14px}
-  .qf .counter {white-space:nowrap; font-size:15px}
+  .qf .hint {color:#52657a; text-align:center; font-size:13px}
+  .qf .counter {white-space:nowrap; color:#52657a}
+  .qf .transport {grid-column:1/-1}
+  @container (width < 600px) {
+    .qf .controls {grid-template-columns:minmax(0,1fr); padding:12px; gap:10px}
+    .qf .actions {order:1}
+    .qf .hint {order:2}
+    .qf button {font-size:14px; padding:7px 12px}
+  }
+  @container (600px <= width < 920px) {
+    .qf .stage {max-height:min(var(--globe-size), max(420px, 100vh - 132px))}
+    .qf .transport {grid-column:auto}
+    .qf .hint {display:none}
+  }
+  @container (min-width:920px) {
+    .qf .layout {grid-template-columns:minmax(0,1fr) clamp(244px,24%,304px)}
+    .qf .stage {max-height:min(var(--globe-size), max(480px, 86vh))}
+    .qf .controls {
+      grid-template-columns:minmax(0,1fr); gap:20px; align-self:stretch;
+      align-content:center; padding:24px 20px; border-top:0; border-left:1px solid #dae2eb;
+    }
+    .qf .readout strong {font-size:20px}
+    .qf .transport {flex-direction:column-reverse; gap:18px}
+    .qf .actions {order:1; flex-direction:column; gap:12px}
+    .qf .controls button {width:100%; justify-content:center}
+    .qf .legend {border-block:1px solid #dae2eb; padding:24px 0; margin:4px 0}
+    .qf .hint {order:2}
+  }
 </style>
 <div class="qf">
-  <div class="row top">
-    <strong></strong>
-    <div class="row actions">
-      <button type="button" class="lighting" title="Turn off for unshaded field colors">3D lighting</button>
-      <button type="button" class="reset">Reset view</button>
+  <div class="layout">
+    <div class="stage" title="Drag to rotate · Scroll to zoom">
+      <canvas aria-label="Draggable simulation sphere"></canvas>
+      <canvas aria-hidden="true"></canvas>
     </div>
-  </div>
-  <div class="stage">
-    <canvas aria-label="Draggable simulation sphere"></canvas>
-    <canvas aria-hidden="true"></canvas>
-  </div>
-  <div class="legend">
-    <canvas width="256" height="1" aria-label="Field color scale"></canvas>
-    <div class="values row"><span></span><span>0</span><span></span></div>
-  </div>
-  <div class="hint">Drag to rotate · Scroll to zoom</div>
-  <div class="row">
-    <button type="button" class="play">Play</button>
-    <input type="range" min="0" value="0" step="1" aria-label="Simulation frame">
-    <span class="counter"></span>
+    <div class="controls">
+      <div class="row readout">
+        <strong></strong>
+        <span class="counter"></span>
+      </div>
+      <div class="row actions">
+        <button type="button" class="lighting" title="Turn off for unshaded field colors">3D lighting</button>
+        <button type="button" class="reset">Reset view</button>
+      </div>
+      <div class="row transport">
+        <button type="button" class="play">Play</button>
+        <input type="range" min="0" value="0" step="1" aria-label="Simulation frame">
+      </div>
+      <div class="legend">
+        <canvas width="256" height="1" aria-label="Field color scale"></canvas>
+        <div class="values row"><span></span><span>0</span><span></span></div>
+      </div>
+      <div class="hint">Drag to rotate · Scroll to zoom</div>
+    </div>
   </div>
 </div>`;
 
@@ -84,7 +120,7 @@ out vec4 color;
 uniform sampler2D field;
 uniform sampler2D palette;
 uniform mat4 view;
-uniform float zoom;
+uniform vec2 scale;
 uniform float pole;
 uniform bool lighting;
 const float PI = 3.141592653589793;
@@ -102,7 +138,7 @@ vec3 illuminate(vec3 rgb, vec3 normal) {
 }
 
 void main() {
-    vec2 xy = position / zoom;
+    vec2 xy = position * scale;
     float radius = length(xy);
     float pixel = fwidth(radius);
     // A soft contact shadow follows the projected radius as the user zooms.
@@ -150,7 +186,7 @@ function renderer(canvas, n, colors) {
     if (!gl.getProgramParameter(program, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(program));
     gl.useProgram(program);
     const uniform = name => gl.getUniformLocation(program, name);
-    const view = uniform("view"), zoom = uniform("zoom"), pole = uniform("pole");
+    const view = uniform("view"), scale = uniform("scale"), pole = uniform("pole");
     const lighting = uniform("lighting");
     gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1); // QuFlow longitude counts are odd.
     function texture(name, unit, wrap) {
@@ -175,10 +211,12 @@ function renderer(canvas, n, colors) {
             gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, width, n, gl.RED, gl.UNSIGNED_BYTE, data);
             gl.uniform1f(pole, data.subarray(0, width).reduce((a, b) => a + b, 0) / (255 * width));
         },
-        draw(rotation, scale) {
+        draw(rotation, zoom) {
             gl.viewport(0, 0, canvas.width, canvas.height);
             gl.uniformMatrix4fv(view, false, rotation.toFloat32Array());
-            gl.uniform1f(zoom, scale);
+            // Use the same pixel radius on both axes of the rectangular canvas.
+            const diameter = Math.min(canvas.width, canvas.height) * zoom;
+            gl.uniform2f(scale, canvas.width / diameter, canvas.height / diameter);
             gl.drawArrays(gl.TRIANGLES, 0, 3);
         },
         dispose() {
@@ -193,7 +231,8 @@ function renderer(canvas, n, colors) {
 // so a contour turning behind the globe never runs across its front.
 function drawOutlines(canvas, lines, view, zoom) {
     const ctx = canvas.getContext("2d");
-    const center = canvas.width / 2, radius = center * zoom;
+    const cx = canvas.width / 2, cy = canvas.height / 2;
+    const radius = Math.min(cx, cy) * zoom;
     ctx.clearRect(0, 0, canvas.width, canvas.height);
     ctx.lineWidth = 1.5 * canvas.width / canvas.clientWidth;
     ctx.strokeStyle = "#101c2b";
@@ -205,13 +244,13 @@ function drawOutlines(canvas, lines, view, zoom) {
             const point = view.transformPoint({x, y, z});
             if (last && (last.z < 0) !== (point.z < 0)) {
                 const t = last.z / (last.z - point.z);
-                const u = center + radius * (last.x + t * (point.x - last.x));
-                const v = center - radius * (last.y + t * (point.y - last.y));
+                const u = cx + radius * (last.x + t * (point.x - last.x));
+                const v = cy - radius * (last.y + t * (point.y - last.y));
                 if (last.z < 0) ctx.moveTo(u, v);
                 else ctx.lineTo(u, v);
             }
             if (point.z >= 0) {
-                const u = center + radius * point.x, v = center - radius * point.y;
+                const u = cx + radius * point.x, v = cy - radius * point.y;
                 if (last) ctx.lineTo(u, v);
                 else ctx.moveTo(u, v);
             }
@@ -228,7 +267,7 @@ function mount(el, config, frames) {
     const play = find(".play"), slider = find("input"), counter = find(".counter");
     const {n, fps, count, time, limit, outlines} = config;
     find(".qf").style.maxWidth = config.width + "px";
-    stage.style.maxWidth = config.globe_size + "px";
+    stage.style.setProperty("--globe-size", config.globe_size + "px");
     const colors = Uint8Array.from(config.colors);
     let globe;
     try {
@@ -260,10 +299,13 @@ function mount(el, config, frames) {
         globe.draw(view, zoom);
         if (outlines.length) drawOutlines(overlay, outlines, view, zoom);
     }
-    const resize = new ResizeObserver(() => {
-        const side = Math.round(stage.clientWidth * Math.min(devicePixelRatio, 2));
-        if (!side) return;
-        canvas.width = canvas.height = overlay.width = overlay.height = side;
+    const resize = new ResizeObserver(([entry]) => {
+        const ratio = Math.min(devicePixelRatio, 2);
+        const width = Math.round(entry.contentRect.width * ratio);
+        const height = Math.round(entry.contentRect.height * ratio);
+        if (!width || !height) return;
+        canvas.width = overlay.width = width;
+        canvas.height = overlay.height = height;
         redraw();
     });
     resize.observe(stage);
@@ -311,8 +353,9 @@ function mount(el, config, frames) {
     // Arcball rotation keeps the point underneath the pointer during a drag.
     function project(event) {
         const rect = stage.getBoundingClientRect();
-        const x = (2 * (event.clientX - rect.left) / rect.width - 1) / zoom;
-        const y = (1 - 2 * (event.clientY - rect.top) / rect.height) / zoom;
+        const radius = Math.min(rect.width, rect.height) * zoom / 2;
+        const x = (event.clientX - rect.left - rect.width / 2) / radius;
+        const y = (rect.top + rect.height / 2 - event.clientY) / radius;
         const length = Math.max(1, Math.hypot(x, y));
         return [x/length, y/length, Math.sqrt(Math.max(0, 1 - x*x - y*y))];
     }

@@ -19,8 +19,8 @@ def test_movie_has_one_color_scale_and_preserves_input():
     assert viewer._config["time"] == [0, 0.25]
     assert viewer._config["fps"] == 12.5
     assert viewer._config["outlines"] == []
-    assert viewer._config["width"] == 1120
-    assert viewer._config["globe_size"] == 800
+    assert viewer._config["width"] == 1240
+    assert viewer._config["globe_size"] == 840
     assert viewer._config["lighting"] is True
 
 

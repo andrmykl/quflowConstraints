@@ -125,9 +125,10 @@ viewer
 ```
 
 Drag to rotate, scroll to zoom and use the slider to inspect a frame.
-The viewer is up to 1120 pixels wide with an 800-pixel square animation area.
+The viewer is up to 1240 pixels wide with an animation area up to 840 pixels
+high. Controls sit beside the globe in wide cells and below it in narrow cells.
 For a larger view, pass `width=1400, globe_size=1000` to `qf.sphere_viewer`.
-Both sizes adapt to the available width in the notebook or exported HTML.
+The canvas adapts to the available space in the notebook or exported HTML.
 The **3D lighting** button toggles shading, highlights and a soft shadow.
 Switch it off to compare colors directly with the legend, or pass
 `lighting=False` to start with unshaded colors.
